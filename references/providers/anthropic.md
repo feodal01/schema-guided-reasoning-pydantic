@@ -1,116 +1,172 @@
 # Anthropic Claude Structured Outputs
 
-Anthropic exposes two structured-output surfaces:
+Use this profile only after confirming that the request goes to the Anthropic
+Messages API or a documented Anthropic platform surface. An
+Anthropic-compatible gateway can implement different schema rules; test that
+gateway and do not treat this file as its contract.
 
-- **JSON outputs** via `output_config.format` for Claude's final response.
-- **Strict tool use** via `strict: true` on tool definitions for tool input schemas.
+Official sources:
 
-Official docs:
+- [Anthropic Structured Outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+- [Anthropic Strict Tool Use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use)
+- [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python)
 
-- [Structured outputs](https://docs.claude.com/en/docs/build-with-claude/structured-outputs)
-- [Strict tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/strict-tool-use)
-
-This profile combines Anthropic documentation with live adversarial checks against `claude-sonnet-4-6` through an Anthropic-compatible gateway in May 2026. Treat it as a starting point and validate your real schema against your real Claude endpoint.
-
----
-
-## Role in an SGR workflow
-
-Claude can use constrained decoding for both final JSON outputs and strict tool inputs, but Anthropic's supported JSON Schema subset is narrower than full JSON Schema. SGR schemas should keep routing explicit, flatten inheritance-heavy structures, and avoid relying on constraints that Anthropic documents as SDK-validated rather than API-enforced.
+Re-check the current documentation and supported-model list before copying a
+request. The contract and limits below can change with the API or SDK version.
 
 ---
 
-## Contract and limitations
+## Choose the correct surface
 
-- Use `output_config.format` with `type: "json_schema"` for final structured JSON.
-- Use `strict: true` on tools when tool input conformance matters.
-- Both JSON outputs and strict tool use share the same JSON Schema limitations.
-- Objects must use `additionalProperties: false`.
-- `required` is supported; optional fields increase grammar complexity.
-- `anyOf` is supported, but union parameters count against explicit complexity limits.
-- `allOf` is supported with limitations; `allOf` with `$ref` is not supported.
-- `$ref`, `$def`, and `definitions` are supported, but external `$ref` is not.
-- `enum` supports strings, numbers, booleans, and nulls; complex enum values are not supported.
-- String formats are limited to documented values such as `date-time`, `time`, `date`, `duration`, `email`, `hostname`, `uri`, `ipv4`, `ipv6`, and `uuid`.
-- `pattern` supports a practical regex subset; complex patterns can produce 400 errors.
+- **Final JSON response:** send a JSON Schema through `output_config.format`
+  with `type: "json_schema"`.
+- **Tool input:** set `strict: true` on the tool definition when tool arguments
+  must conform to its input schema.
+- Both surfaces share Anthropic's documented JSON Schema limitations.
+- In the Python SDK, `client.messages.parse(..., output_format=Model)` is a
+  convenience helper. A raw schema dictionary belongs under
+  `output_config.format`, not `output_format`.
 
----
+## Minimal Pydantic examples
 
-## Constraints that are not API-enforced
+Raw transport: export the schema explicitly, send it through
+`output_config.format`, handle non-schema stop paths, and validate the text.
 
-Anthropic documents these as unsupported in the schema subset:
+```python
+from typing import Literal
 
-| Constraint family | Examples | SGR implication |
-|---|---|---|
-| Numerical constraints | `minimum`, `maximum`, `multipleOf` | Do not rely on constrained decoding; validate after response. |
-| String length constraints | `minLength`, `maxLength` | Prefer enum / route structure for critical choices; validate after response. |
-| Array constraints beyond `minItems` 0 or 1 | `minItems: 2`, `maxItems` | Use prompt policy + validation, or split the task into smaller structured steps. |
-| `additionalProperties` values other than `false` | schema-valued or `true` forms | Keep exported SGR objects closed. |
+from anthropic import Anthropic
+from pydantic import BaseModel, ConfigDict
 
-Anthropic SDKs for Python, TypeScript, Ruby, and PHP may automatically transform unsupported features by removing constraints from the wire schema, adding constraint text to descriptions, and validating the parsed response against the original local model. That means a Pydantic constraint can exist in your code without being enforced by Claude's constrained decoder.
+class TicketDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    route: Literal["billing", "technical", "unknown"]
+    confidence: float
 
----
+client = Anthropic()
+response = client.messages.create(
+    model="claude-opus-5",  # Re-check the supported-model list.
+    max_tokens=1024,
+    messages=[
+        {"role": "user", "content": "Classify: I was charged twice."},
+    ],
+    output_config={
+        "format": {
+            "type": "json_schema",
+            "schema": TicketDecision.model_json_schema(),
+        }
+    },
+)
 
-## Live adversarial results (`claude-sonnet-4-6`)
+if response.stop_reason in {"refusal", "max_tokens"}:
+    raise RuntimeError(f"non-schema completion: {response.stop_reason}")
 
-Each case used `output_config.format` with `type: "json_schema"` and a prompt that explicitly asked Claude to violate the schema.
+text = next(block.text for block in response.content if block.type == "text")
+decision = TicketDecision.model_validate_json(text)
+```
 
-| Constraint / keyword | Result | Observed behavior |
-|---|---|---|
-| `enum` / `Literal` | ✅ enforced | Prompt asked for forbidden value; output used allowed enum. |
-| Required field | ✅ enforced | Prompt asked for `{}`; output included required key with an empty string. |
-| `additionalProperties: false` | ✅ enforced | Prompt asked for an extra key; output omitted it. |
-| `additionalProperties: true` | 💥 400 | API requires `additionalProperties: false`. |
-| `minimum` / `maximum` on integer | 💥 400 | API rejected schema: `maximum`, `minimum` not supported for integer. |
-| `minLength` / `maxLength` on string | ❌ not enforced | API accepted schema but returned the too-short prompt value. |
-| Simple `pattern` | ✅ enforced | Prompt asked for lowercase `abc`; output returned uppercase `ABC`. |
-| `minItems: 2` | 💥 400 | API supports only `minItems` values `0` or `1`. |
-| `maxItems` | 💥 400 | API rejected `maxItems` as unsupported. |
-| `anyOf` string/null | ✅ enforced | Prompt asked for number `42`; output converted to string `"42"`. |
-| `type: ["string", "null"]` | ✅ enforced | Prompt asked for number `42`; output converted to string `"42"`. |
-| `oneOf` | 💥 400 | API rejected schema type `oneOf` as unsupported. |
-| Simple `allOf` without `$ref` | ✅ enforced | Prompt omitted parent field; output included both merged fields. |
-| `allOf` with `$ref` | 💥 400 | API rejected merge: `allOf` schema contained `$ref`. |
+The Python helper transforms the Pydantic schema and validates the response:
 
----
+```python
+response = client.messages.parse(
+    model="claude-opus-5",
+    max_tokens=1024,
+    messages=[
+        {"role": "user", "content": "Classify: I was charged twice."},
+    ],
+    output_format=TicketDecision,
+)
+decision = response.parsed_output
+```
 
-## Property ordering
+Strict tool use follows a separate request field:
 
-Anthropic preserves object property ordering with one important caveat: required properties appear first, followed by optional properties. If field order is part of your SGR path, mark reasoning checkpoints, route locks, and decision-impact fields as required.
+```python
+tools = [
+    {
+        "name": "route_ticket",
+        "description": "Route one support ticket.",
+        "strict": True,
+        "input_schema": TicketDecision.model_json_schema(),
+    }
+]
+```
 
----
+## Documented JSON Schema contract
 
-## Invalid-output paths
+Supported forms include basic JSON types, scalar `enum` and `const`, `anyOf`,
+limited `allOf`, local `$ref` / `$defs`, required properties, supported string
+formats, and `minItems` values 0 or 1.
 
-Structured outputs can still fail to match the schema when:
+Design around these limitations:
 
-- Claude refuses for safety reasons.
-- The response reaches `max_tokens` and is truncated.
+- every object must set `additionalProperties: false`;
+- recursive and external references are unsupported;
+- `allOf` containing `$ref` is unsupported;
+- raw `oneOf` is not in the documented supported subset; the Python helper can
+  transform it to `anyOf`, so preflight the actual wire schema;
+- numeric constraints such as `minimum`, `maximum`, and `multipleOf` are not
+  part of the constrained grammar;
+- `minLength` and `maxLength` are not supported by the API grammar;
+- array bounds beyond `minItems` 0 or 1 are unsupported;
+- regex supports a documented subset; backreferences, lookarounds, word
+  boundaries, and complex large ranges can fail schema compilation.
 
-Branch on these cases before parsing into your Pydantic model.
+Raw unsupported schemas can receive a 400 response. Do not assume a full
+Pydantic JSON Schema is accepted without preflight.
 
----
+## SDK transformation can hide enforcement gaps
+
+Anthropic SDK helpers can remove unsupported constraints from the wire schema,
+append them to field descriptions, add `additionalProperties: false`, and then
+validate the parsed response locally against the original model. For example, a
+Pydantic numeric bound can survive local validation without being enforced by
+Claude's constrained decoder.
+
+Therefore:
+
+- inspect or explicitly transform the exported schema when decoder-level
+  enforcement matters;
+- do not put mandatory rules only in transformed descriptions;
+- distinguish API-enforced constraints from SDK post-validation in tests and
+  documentation.
+
+## Ordering and invalid outputs
+
+Anthropic preserves schema property order, but emits required properties before
+optional ones. If SGR checkpoint order matters, make those fields required or
+account for the reordering.
+
+Structured outputs can still violate the schema when:
+
+- `stop_reason` is `refusal`; the request succeeds with HTTP 200, but the
+  refusal takes precedence over the schema;
+- `stop_reason` is `max_tokens`; the JSON can be incomplete;
+- string `enum` or `const` capitalization changes in the documented edge case.
+
+Branch on these cases before parsing. Compare affected enum values
+case-insensitively and avoid enums that differ only by capitalization.
 
 ## Complexity limits
 
-Anthropic compiles schemas into grammars. Complex schemas can fail even when logically valid.
+Anthropic compiles all strict schemas in a request into a grammar. Current
+documented explicit limits are:
 
-Documented explicit limits include:
+- 20 strict tools per request;
+- 24 optional parameters across strict tools and JSON output schemas;
+- 16 parameters using `anyOf` or type arrays across all strict schemas.
 
-- Up to **20** strict tools per request.
-- Up to **24** optional parameters across all strict tool schemas and JSON output schemas.
-- Up to **16** union parameters using `anyOf` or type arrays across all strict schemas.
-
-For SGR, reduce optional fields, split large workflows into multiple requests, and avoid large mixed-union schemas.
-
----
+Additional internal grammar-size limits still apply, with a documented
+180-second compilation timeout. Reduce strict tools, optional parameters,
+unions, and nesting; split the workflow into multiple requests when needed.
 
 ## Preflight checklist
 
-- [ ] Chosen surface is correct: `output_config.format` for final JSON, `strict: true` for tool inputs.
-- [ ] Every exported object uses `additionalProperties: false`.
-- [ ] Critical SGR path fields are required so ordering remains stable.
-- [ ] No reliance on API enforcement for numeric bounds, string lengths, `multipleOf`, or array bounds beyond `minItems` 0/1.
-- [ ] `allOf` is avoided, especially `allOf` with `$ref`; flatten inheritance when possible.
-- [ ] Union count and optional-field count are within Anthropic limits.
-- [ ] Caller handles refusal and `max_tokens` truncation before parsing.
+- [ ] Confirm the actual provider and re-check the current supported surface.
+- [ ] Use `output_config.format` for raw final JSON or `strict: true` for tool input.
+- [ ] Every exported object sets `additionalProperties: false`.
+- [ ] Unsupported Pydantic constraints are not mistaken for decoder enforcement.
+- [ ] Required-field ordering matches the intended SGR path.
+- [ ] Optional and union counts remain within documented limits.
+- [ ] Caller handles `refusal`, `max_tokens`, and enum-case edge paths.
+- [ ] Application validation runs even after a successful structured response.

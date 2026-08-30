@@ -2,13 +2,41 @@
 
 xAI's API is OpenAI-compatible. Use the OpenAI Python SDK with the xAI base URL.
 
-**Python:** same pattern as OpenAI — `chat.completions.create` with `response_format` → [`../api-call-examples.md`](../api-call-examples.md#openai-python-sdk-parse) (substitute xAI base URL and model).
+Official source: [xAI Structured Outputs](https://docs.x.ai/developers/model-capabilities/text/structured-outputs).
 
-Official docs: [xAI Structured Outputs](https://docs.x.ai/docs/guides/structured-outputs).
+**Python:** use the OpenAI-compatible request shape documented in the
+[OpenAI provider reference](./openai-structured-outputs.md), but configure the
+xAI base URL and model from current xAI documentation. Do not inherit OpenAI
+enforcement assumptions without testing xAI separately.
 
 ---
 
-## Adversarial enforcement results (grok-3-mini)
+## Current documented contract
+
+- Use `response_format.type="json_schema"` for response schemas. Tool-call
+  arguments also follow the documented JSON Schema subset; strictness is
+  implicit for tools.
+- Supported structural forms include scalar types, arrays, objects, `enum`,
+  `const`, `anyOf`, `oneOf`, single-subschema `allOf`, and non-circular
+  `$ref` / `$defs`.
+- Supported string formats are enforced; unlisted formats are best-effort.
+- Numeric bounds have no documented threshold. String-length constraints are
+  guaranteed through 2,048, array-length constraints through 256, and property
+  count constraints through 64. Above those thresholds, enforcement is
+  best-effort.
+- `not`, `if` / `then` / `else`, multi-subschema `allOf`, unsupported formats,
+  and constraints above documented limits are accepted but not structurally
+  enforced. Validate them when strict conformance matters.
+- Some malformed or unsupported schemas are rejected with 400. Preflight the
+  exact exported schema instead of assuming every Draft 2020-12 keyword works.
+
+The documented contract is canonical. The observations below are point-in-time
+evidence from one model and must not override current documentation or tests of
+the deployed endpoint.
+
+---
+
+## Point-in-time adversarial observations (`grok-3-mini`)
 
 ### Enforced (adversarial, no `strict: true` needed)
 
@@ -33,20 +61,22 @@ Official docs: [xAI Structured Outputs](https://docs.x.ai/docs/guides/structured
 
 | Constraint | Result | Note |
 |---|---|---|
-| `allOf` (schema inheritance) | ❌ returns `{}` | xAI documents multi-subschema `allOf` as best-effort; flatten parent fields into child model |
+| `allOf` (schema inheritance) | ❌ returned `{}` in the tested case | Current docs classify multi-subschema `allOf` as best-effort; flatten when strict conformance matters |
 
 Unlike OpenAI, xAI does not require `strict: true` for constraint enforcement to apply.
-
-The official docs separate guaranteed constraints from best-effort keywords. `allOf` with more than one subschema, `not`, `if` / `then` / `else`, unsupported `format` values, and constraints above documented limits are accepted but not structurally enforced; validate if strict conformance matters.
 
 ---
 
 ## SGR implication
 
-Use the same schema you designed for OpenAI (with `strict: true`). No special transport derivative needed for xAI based on current observations. Still validate server-side—empirical coverage here is one model and one model version.
+Keep the same canonical semantic schema, but derive the request from current
+xAI documentation. Do not copy OpenAI's `strict` assumptions into xAI merely
+because both expose OpenAI-compatible request shapes. Still validate
+server-side; empirical coverage here is one model and one model version.
 
 ---
 
-## Available models (as of May 2026)
+## Model selection
 
-`grok-3`, `grok-3-mini`, `grok-4-*` series. Check `/v1/models` for the current list.
+Check `/v1/models` and current xAI documentation rather than maintaining a
+dated model list in this skill.

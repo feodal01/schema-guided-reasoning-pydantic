@@ -2,13 +2,51 @@
 
 Gemini exposes **two** ways to get typed JSON. Behavior differs between **native** Gemini structured output and **OpenAI-compatible** HTTP surfaces—plan SGR transports accordingly.
 
-**Python (`google-genai`):** `GenerateContentConfig` + `model_json_schema()` → [`../api-call-examples.md`](../api-call-examples.md#gemini-python-sdk-json-schema).
-
-Official docs:
+Official sources:
 
 - [Gemini API structured output](https://ai.google.dev/gemini-api/docs/structured-output)
-- [Vertex AI structured output](https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/control-generated-output)
 - [Gemini OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)
+- [`googleapis/python-genai` JSON response schemas](https://github.com/googleapis/python-genai#json-response-schema)
+
+## Minimal Python example
+
+Install `google-genai`. With the Models API, set the JSON response MIME type and
+pass the Pydantic JSON Schema through `response_json_schema`. Validate the
+returned text before use. The native Interactions API instead accepts a
+`response_format` object; use the request shape documented for the selected API.
+
+```python
+from google import genai
+from google.genai import types
+from pydantic import BaseModel
+
+class CountryInfo(BaseModel):
+    name: str
+    population: int
+    capital: str
+    continent: str
+    gdp: int
+    official_language: str
+    total_area_sq_mi: int
+
+client = genai.Client(api_key="GEMINI_API_KEY")
+response = client.models.generate_content(
+    model="gemini-3.5-flash",
+    contents="Give me information for the United States.",
+    config=types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_json_schema=CountryInfo.model_json_schema(),
+    ),
+)
+
+text = response.text
+assert text is not None
+parsed = CountryInfo.model_validate_json(text)
+print(parsed.name)
+```
+
+Replace `CountryInfo` with the SGR root model. The SDK also accepts a raw JSON
+Schema dictionary in `response_json_schema`.
 
 ---
 
@@ -16,13 +54,22 @@ Official docs:
 
 More permissive around optional/nullable fields and nested schemas than strict OpenAI mode. Still validate exported schema for your SDK/version. Apply SGR in-schema (route literals, branch containers, reasoning order); do not rely on descriptions alone.
 
-Gemini documents a JSON Schema subset. Unsupported fields can be ignored rather than rejected on some Gemini/Vertex surfaces, so do not assume that a keyword present in a generated Pydantic schema is part of the constrained output contract.
+Gemini documents a JSON Schema subset, not the entire specification. Request
+acceptance does not prove that every keyword is enforced: unsupported fields can
+be ignored rather than rejected on some Gemini or Vertex surfaces. Verify the
+actual API surface and validate semantics in application code.
 
 ---
 
 ## OpenAI-compatible route (`/v1beta/openai/`)
 
-Unlike OpenAI, Gemini enforces constraints **without** needing `strict: true` in the request. Tested on `gemini-2.0-flash` using adversarial prompts (prompt instructs the model to violate the schema):
+The following tables are point-in-time adversarial observations from
+`gemini-2.0-flash`, not the current API contract. Re-test the deployed model and
+surface; current official documentation takes precedence.
+
+In those tests, Gemini enforced constraints **without** needing `strict: true`
+in the request (the prompt explicitly instructed the model to violate the
+schema):
 
 ### Enforced (adversarial)
 
@@ -56,7 +103,10 @@ Unlike OpenAI, Gemini enforces constraints **without** needing `strict: true` in
 
 Gemini 2.5 Flash is verbose. When the schema contains open-ended `string` fields (e.g. `reasoning: str`), the model generates more text than a small token budget allows. With `max_tokens=200` and a reasoning field, responses were truncated mid-JSON in 4/5 runs. With `max_tokens=800`, all 5/5 passed.
 
-**Rule:** set `max_tokens ≥ 800` for any SGR schema containing reasoning fields or other long strings. For multi-finding Cycle schemas, use more.
+Treat 800 as a historical starting point from that test, not a universal rule.
+Calibrate the token budget on the selected model, schema, and output-length
+distribution; use more for multi-finding Cycle schemas when evaluation shows
+truncation.
 
 ### SGR implication
 

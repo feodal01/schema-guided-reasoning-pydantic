@@ -1,103 +1,88 @@
-# Cross-cutting caveats (all providers)
+# Cross-cutting caveats
 
-These apply regardless of which structured-output API you call.
+Provider-neutral failure modes for structured and grammar-constrained output.
 
----
+## Enforcement is endpoint-specific
 
-## Schema constraints without enforcement are just hints
+A schema may describe a constraint that the endpoint does not enforce. Confirm
+the provider or inference engine and read its file under
+[`providers/`](./providers/). Do not infer enforcement from request acceptance
+or a few conforming samples. Use the provider-neutral
+[structured-output test protocol](testing-structured-output.md) against the
+deployed endpoint, and repeat it after provider, model, or backend upgrades.
 
-Passing a JSON Schema to the API does not automatically enforce every field in it. **Whether a constraint is actually enforced depends on the provider and how you call the API.**
+## Descriptions are a weak policy channel
 
-> ⚠️ **This data was collected at a point in time.** Provider SO implementations change. Treat the table below as a starting reference, not a permanent guarantee. [Test your schema against the actual provider before relying on it.](#empirical-verification-workflow)
+Some runtimes expose `Field(description=...)` to the model; others ignore it.
+Keep mandatory policy in the prompt and encode admissibility through types,
+required fields, branch-local `Literal` values, and bounded collections.
 
-From adversarial testing (prompt instructs model to violate the schema, 3–5 runs per cell), plus Anthropic live checks where noted:
+## Complexity increases generation risk
 
-### Scalar / value constraints
+Deep objects, large required sets, long lists, and open strings increase
+truncation, contradiction, repetition, and valid-but-wrong values. Use the
+shallowest schema that preserves downstream decisions and audit evidence. Split
+independent stages when context, retries, or consumers differ.
 
-| Constraint | Pydantic field | OpenAI (no strict) | OpenAI (strict=True) | Gemini OpenAI-compat | Anthropic | xAI |
-|---|---|---|---|---|---|---|
-| `enum` / Literal route lock | `Literal[...]` | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `maximum` / `minimum` | `Field(le=, ge=)` | ❌ | ✅ | ✅ | 💥 raw 400 / SDK-validated | ✅ |
-| `exclusiveMaximum` / `exclusiveMinimum` | `Field(lt=, gt=)` | ❌ | ✅ | ❌ | ⚠️ docs unsupported | ✅ |
-| `maxLength` / `minLength` (string) | `Field(max_length=, min_length=)` | ❌ | ✅ | ❌ | ❌ accepted, not enforced | ✅ |
-| `multipleOf` | `Field(multiple_of=)` | ❌ | ✅ | ❌ | ⚠️ docs unsupported | ✅ |
-| `pattern` | `Field(pattern=)` | ❌ | ✅ | ❌ | ✅ simple subset / complex 400 | ✅ |
+## Return deltas, not copied inputs
 
-### Collection / structure constraints
+Echoing source JSON consumes tokens and can corrupt data the caller already owns.
+Return stable IDs plus decisions and evidence anchors. When every input requires
+a result, validate count, uniqueness, and input/output ID-set equality in code;
+join source fields after generation.
 
-| Constraint | Pydantic field | OpenAI (no strict) | OpenAI (strict=True) | Gemini OpenAI-compat | Anthropic | xAI |
-|---|---|---|---|---|---|---|
-| Required fields | default BaseModel | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `additionalProperties: false` | `ConfigDict(extra="forbid")` | ❌ | ✅ | ✅ | ✅ required | ✅ |
-| `maxItems` / `minItems` | `Field(max_length=, min_length=)` on list | ❌ | ✅ | ✅ / ⚠️ partial | 💥 `maxItems` 400; `minItems` only 0/1 | ✅ |
-| Nested object (2 levels) | nested `BaseModel` | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `$defs` / `$ref` reuse | shared sub-models | ❌ | ✅ | ⚠️ partial¹ | ✅ no external refs | ✅ |
+## Free text remains unconstrained semantically
 
-### Composition keywords
+A schema-valid string can repeat until token exhaustion. Use purposeful fields,
+realistic token limits, enforced length bounds where available, repetition
+detection, and explicit truncation handling. A successful parse is not a
+successful answer.
 
-| Keyword | OpenAI (strict=True) | Gemini OpenAI-compat | Anthropic | xAI |
-|---|---|---|---|---|
-| `anyOf` (nullable `T \| None`) | ✅ | ✅ | ✅ with union limits | ✅ |
-| `anyOf` (`Union[A, B]`) | ✅ | ✅ | ✅ with union limits | ✅ |
-| `oneOf` (discriminated union) | 💥 400 API error | ✅ | 💥 400 API error | ✅ |
-| `allOf` (schema inheritance) | 💥 400 API error | ❌ returns `{}` | ✅ simple / 💥 400 with `$ref` | ❌ returns `{}` |
+## Character allowlists can destroy readable output
 
-¹ Gemini resolves `$defs` for structure, but `const` values inside `$defs` refs may not be enforced (model followed the prompt instead). Use `enum` in direct schemas rather than `const` inside `$defs` on Gemini.
+A symbol dictionary constrains reachable character and token paths; it does not
+control language quality. Observed failure: a Chinese-trained model emitted a
+non-ASCII whitespace character. Its exact code point and encoding cause were not
+confirmed. After a hard allowlist blocked that character, the model switched to
+English but emitted no spaces instead of substituting ASCII space. The output
+was constraint-valid and unreadable.
 
-Anthropic column combines official documentation with live `claude-sonnet-4-6` checks through an Anthropic-compatible gateway. Unsupported constraints may be stripped by SDK helpers and validated after the response, rejected with 400 when sent raw, or accepted but not enforced (`minLength` / `maxLength`). See [`providers/anthropic.md`](./providers/anthropic.md).
+Mitigation:
 
-**Consequence:** always add service-side `model_validate` / post-validation after parsing. Treat constraints the provider does not enforce as policy (prompt + validation), not schema guarantees.
+- Inspect raw Unicode code points and tokenizer pieces before assigning a cause.
+- Prefer targeted detection, rejection, or tested normalization over a broad
+  character allowlist.
+- If an allowlist is mandatory, include required whitespace and punctuation.
+  Test the deployed model and tokenizer for spacing, readability, and target
+  language—not only character compliance.
 
----
+## Grammar validity cannot supply version competence
 
-## Empirical verification workflow
+A grammar enforces surface syntax, not knowledge of a language version. Observed
+failure: the decoder kept code valid for the required Java version, while the
+model prior expected another version. The model labeled valid syntax as an error
+inside a comment, announced a correction, retried the disallowed form, and
+looped. Comments were the grammar-valid escape hatch.
 
-Before relying on any constraint as a hard guarantee in your stack:
+Mitigation:
 
-1. Write a **minimal schema** with only that constraint.
-2. Send a prompt that explicitly instructs the model to violate it (adversarial).
-3. Run ≥ 3 times (provider output can be non-deterministic).
-4. If ≥ 1 violation is observed → constraint is not reliably enforced → validate server-side.
+- Test target-version competence without grammar before enabling hard decoding.
+- State the version in the prompt and validate with the target compiler/toolchain.
+- Remove or bound comments when they are not required; grammar-valid free text is
+  an escape hatch.
+- Cap output and detect repetition. Prefer a bounded
+  `generate → compile → repair` pipeline over recursive self-correction.
+- If the model keeps fighting the grammar, change the model, prompt, or task
+  decomposition instead of tightening the grammar.
 
-Provider SO implementations can change without notice (new model version, API update). Re-verify after provider upgrades if the constraint is safety/correctness critical.
+## Prescribed reasoning can help or harm
 
----
+An expert-authored chain can align a weak model and constrain a strong model into
+post-hoc justification. Compare a minimal contract, a light checkpoint scaffold,
+and the strict chain on representative strata. Keep the variant with the best
+task metrics and reproducibility. Put deterministic operations in code.
 
-## OpenAI: `strict: true` is mandatory
+## Prompt and schema are one contract
 
-Without `strict: true`, OpenAI enforces none of the constraints above—the model follows the prompt, not the schema. See [`providers/openai-structured-outputs.md`](./providers/openai-structured-outputs.md).
-
----
-
-## Anthropic: SDK transformation can hide enforcement gaps
-
-Anthropic SDK helpers can remove unsupported constraints from the schema sent to Claude, append them to descriptions, and validate the parsed response locally. This is useful, but for SGR it means a Pydantic constraint is not necessarily part of the constrained-decoding grammar. See [`providers/anthropic.md`](./providers/anthropic.md).
-
----
-
-## Schema descriptions are not a reliable policy channel
-
-Some runtimes treat `Field(description=...)` as hidden prompt context; others ignore it.
-
-- Do not put mandatory behavioral rules only in descriptions.
-- Encode routing and admissibility in types (`Literal`, required fields, bounded collections).
-- Duplicate critical policy in the prompt when it must hold.
-
-**Smoke test:** ship a tiny schema whose only instruction lives in `description`. If behavior ignores it, descriptions are not dependable in your stack.
-
----
-
-## Over-constrained schemas hurt accuracy
-
-Constrained decoding can truncate reasoning quality when the schema is tighter than necessary.
-
-**Mitigation via SGR:** keep mandatory checkpoints (Cascade), explicit branches (Routing), bounded repetition (Cycle), and drop decorative constraints that do not change decisions.
-
----
-
-## Prompt + schema are joint contracts
-
-- Prompt carries task policy and edge handling.
-- Schema carries the output protocol, branch locks, and reasoning checkpoints.
-
-Neither layer alone substitutes for the other.
+The prompt carries task policy and edge handling. The schema carries protocol,
+branch locks, and measured reasoning checkpoints. Neither replaces the other.
