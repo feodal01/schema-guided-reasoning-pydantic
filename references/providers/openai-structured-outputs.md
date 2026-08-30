@@ -1,8 +1,54 @@
 # OpenAI Structured Outputs
 
-Rules and nuances for the **OpenAI Structured Outputs** transport. Canonical upstream guide: [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs).
+Rules and nuances for the **OpenAI Structured Outputs** transport.
 
-**Python:** minimal `chat.completions.parse` + Pydantic example → [`../api-call-examples.md`](../api-call-examples.md#openai-python-sdk-parse).
+Official sources:
+
+- [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+- [OpenAI Python parsing helpers](https://github.com/openai/openai-python/blob/main/helpers.md)
+
+The documented API contract is canonical. Adversarial results below are
+point-in-time observations from the named model and must be re-tested on the
+deployed endpoint.
+
+## Minimal Python example
+
+The OpenAI Python SDK converts the Pydantic model to JSON Schema, sends it in
+the request, and parses a successful assistant message into `message.parsed`.
+Handle refusals separately.
+
+```python
+from openai import OpenAI
+from pydantic import BaseModel
+
+class Step(BaseModel):
+    explanation: str
+    output: str
+
+class MathResponse(BaseModel):
+    steps: list[Step]
+    final_answer: str
+
+client = OpenAI()
+completion = client.chat.completions.parse(
+    model="gpt-4o-2024-08-06",
+    messages=[
+        {"role": "system", "content": "You are a helpful math tutor."},
+        {"role": "user", "content": "Solve 8x + 31 = 2."},
+    ],
+    response_format=MathResponse,
+)
+
+message = completion.choices[0].message
+if message.parsed:
+    print(message.parsed.final_answer)
+else:
+    print(message.refusal)
+```
+
+Replace `MathResponse` with the route-locked root model. For exported objects,
+use single-value `Literal` branch locks and `ConfigDict(extra="forbid")` as
+required by the contract below.
 
 ---
 
@@ -52,7 +98,8 @@ Treat this as a **transport profile**: field order, branch locks, and reasoning 
 - Every object must set `additionalProperties: false`. In Pydantic: `ConfigDict(extra="forbid")`.
 - Key ordering matters: OpenAI tends to emit keys in schema declaration order—use this as an SGR control surface (reasoning and route locks first).
 - `$defs` / recursion: supported; reuse instead of duplicating large trees.
-- `anyOf` is supported below the root only when each nested schema fits OpenAI's supported subset. Do not use a top-level discriminated union as the root response schema.
+- Nested `anyOf` is supported only when every branch fits the supported subset.
+  Do not use a top-level discriminated union as the root response schema.
 
 ---
 
@@ -78,7 +125,9 @@ Use them, but know they may fail on fine-tuned model variants. Back up with serv
 
 **Cause 400 API errors** (rejected at request time with `strict=True`): `oneOf`, `allOf`, `not`, `dependentRequired`, `dependentSchemas`, `if`, `then`, `else`.
 
-`anyOf` is allowed, but real schemas can still hit request-time validation errors when the generated shape violates OpenAI's supported subset. Prefer simple nullable unions or split branch containers for SGR routing.
+Even supported `anyOf` can fail request-time validation when a generated branch
+contains unsupported keywords or shape. Prefer simple nullable unions or split
+branch containers for SGR routing, then preflight the exported schema.
 
 ---
 

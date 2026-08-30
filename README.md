@@ -50,10 +50,15 @@ Design a strict Pydantic schema for a judge that evaluates answer faithfulness.
 
 ## What problem it solves
 
-LLM APIs without a JSON Schema on the structured-output endpoint don't guarantee valid JSON on every call—agents silently fail when parsing breaks. This skill covers two things:
+Constrained decoding can enforce response shape, but it does not guarantee a
+correct decision or reliable model behavior. This skill covers three things:
 
-1. How to build a correct Pydantic-derived JSON Schema for **constrained decoding** so the model server enforces the shape.
-2. How to use **Schema-Guided Reasoning (SGR)** to go further—encoding the reasoning *path* (ordered checkpoints, branch locks, bounded lists) into the schema itself so the model thinks in the structure you need, not around it.
+1. Selecting the documented structured-output transport and constraint subset
+   for the actual provider or inference engine.
+2. Building the smallest Pydantic-derived JSON Schema that preserves downstream
+   decisions and validates in application code.
+3. Adding **Schema-Guided Reasoning (SGR)** checkpoints, branches, or bounded
+   repetition only when they improve measured task performance.
 
 ## Who uses this
 
@@ -69,12 +74,15 @@ to source evidence.
 
 The skill walks through:
 
-- Building a **route matrix** (branch × codes × required fields × decision impact)
-- Mapping branches to SGR patterns: **Cascade**, **Routing**, **Cycle**
-- Encoding branch locks with `Literal[...]` fields
-- Checking the exported JSON Schema against provider constraints
-- Ready-to-copy API call examples for **OpenAI** (`chat.completions.parse`) and **Gemini** (`google-genai` + `model_json_schema()`)
-- Provider transport profiles for **OpenAI**, **Gemini**, **Anthropic**, and **xAI**
+- Defining the business contract and downstream decisions.
+- Identifying the provider or inference engine before schema design.
+- Choosing JSON Schema, regex, grammar, choice, or another documented constraint.
+- Mapping Pydantic contracts to **Cascade**, **Routing**, and **Cycle** patterns.
+- Reviewing schema-complexity tradeoffs and known generation failure modes.
+- Testing transport, enforcement, semantic quality, and stability against a real
+  model endpoint.
+- Provider profiles for **OpenAI**, **Gemini**, **Anthropic**, **xAI**, **vLLM**,
+  and **SGLang**.
 
 ## Contents
 
@@ -84,11 +92,13 @@ The skill walks through:
 | `references/patterns.md` | SGR pattern playbook |
 | `references/templates.md` | Copy-paste Pydantic templates |
 | `references/cross-cutting-caveats.md` | Caveats that apply to all providers |
-| `references/api-call-examples.md` | OpenAI and Gemini API call examples |
+| `references/testing-structured-output.md` | Real-endpoint enforcement and semantic test protocol |
 | `references/providers/openai-structured-outputs.md` | OpenAI Structured Outputs rules and limits |
 | `references/providers/gemini.md` | Gemini native vs OpenAI-compatible quirks |
 | `references/providers/anthropic.md` | Anthropic `output_config.format` and strict tool use caveats |
 | `references/providers/xai.md` | xAI / Grok Structured Outputs behavior |
+| `references/providers/vllm.md` | vLLM OpenAI-compatible structured-output constraints |
+| `references/providers/sglang.md` | SGLang OpenAI-compatible and native constraints |
 
 ## Attribution
 
